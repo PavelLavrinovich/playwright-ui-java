@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>io.github.pavellavrinovich</groupId>
+    <artifactId>playwright-ui-java-parent</artifactId>
+    <version>0.1.0</version>
+  </parent>
+
+  <artifactId>playwright-ui-java-demo</artifactId>
+  <name>playwright-ui-java-demo</name>
+  <description>Demo project: Playwright tests explored and run via playwright-ui-java</description>
+
+  <properties>
+    <maven.deploy.skip>true</maven.deploy.skip>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>io.github.pavellavrinovich</groupId>
+      <artifactId>playwright-ui-lib</artifactId>
+      <version>0.1.0</version>
+    </dependency>
+    <dependency>
+      <groupId>com.microsoft.playwright</groupId>
+      <artifactId>playwright</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>io.github.pavellavrinovich</groupId>
+        <artifactId>playwright-ui-maven-plugin</artifactId>
+        <version>0.1.0</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <!--
+          Only the e2e package is executed by surefire. The demo.* classes are
+          fixtures for the UI server (discovered via package demo and run in a
+          child JVM by the e2e suite); running them here would fail without
+          PWUI_TRACE=on and would double-launch browsers.
+
+          E2E spawns Main + a child runner + real browsers and takes tens of
+          seconds: keep a single fork and no parallel execution so ports and
+          browsers do not collide (TASK9).
+        -->
+        <configuration>
+          <includes>
+            <include>**/e2e/*Test.java</include>
+          </includes>
+          <forkCount>1</forkCount>
+          <parallel>none</parallel>
+          <forkedProcessTimeoutInSeconds>180</forkedProcessTimeoutInSeconds>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

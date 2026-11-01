@@ -1,0 +1,16 @@
+target/
+.playwright-ui/
+
+*.log
+cp.txt
+*-cp.txt
+/TASKS/
+/INSTRUCTIONS.md
+/spike/
+
+.idea/
+.vscode/
+*.iml
+
+.DS_Store
+Thumbs.db
