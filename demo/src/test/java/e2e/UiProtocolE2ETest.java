@@ -74,30 +74,24 @@ class UiProtocolE2ETest {
     @Order(2)
     void listTestsReturnsDemoTree() throws Exception {
         ensureListed();
-        // TASK9 texts mention «3 tests (after TASK4 — 4)»; the demo project has
-        // grown since then — assert the nodes VerifyMvp used to check.
-        assertTrue(listTitles.stream().anyMatch(t -> t.contains("example.com")
-                        || t.contains("exampleDomain")),
-                "ExampleDomainTest present: " + listTitles);
-        assertTrue(listTitles.stream().anyMatch(t -> t.contains("getStarted")
-                        || t.contains("Get started")),
-                "PlaywrightDocsTest present: " + listTitles);
-        assertTrue(listTitles.stream().anyMatch(t -> t.contains("wrongTitle")
-                        || t.contains("падающий")),
-                "BrokenExpectationTest present: " + listTitles);
-        assertTrue(listTitles.stream().anyMatch(t -> t.contains("sumTest")),
-                "parameterized sumTest present as one node: " + listTitles);
-        assertTrue(listTitles.stream().anyMatch(t -> t.contains("repeatMixed")),
-                "repeatMixed placeholder present: " + listTitles);
-        assertTrue(listTitles.stream().anyMatch(t -> t.contains("browserName")),
-                "BrowserNameTest present: " + listTitles);
-        assertTrue(listTitles.stream().anyMatch(t -> t.contains("dynamicOk")),
-                "dynamicOk placeholder present: " + listTitles);
+        assertTrue(listTestIds.stream().anyMatch(id -> id.contains("demo.ExampleDomainTest")),
+                "ExampleDomainTest present: " + listTestIds);
+        assertTrue(listTestIds.stream().anyMatch(id -> id.contains("demo.PlaywrightDocsTest")),
+                "PlaywrightDocsTest present: " + listTestIds);
+        assertTrue(listTestIds.stream().anyMatch(id -> id.contains("demo.BrokenExpectationTest")),
+                "BrokenExpectationTest present: " + listTestIds);
+        assertTrue(listTestIds.stream().anyMatch(id -> id.contains("sumTest")),
+                "parameterized sumTest present as one node: " + listTestIds);
+        assertTrue(listTestIds.stream().anyMatch(id -> id.contains("repeatMixed")),
+                "repeatMixed placeholder present: " + listTestIds);
+        assertTrue(listTestIds.stream().anyMatch(id -> id.contains("browserName")),
+                "BrowserNameTest present: " + listTestIds);
+        assertTrue(listTestIds.stream().anyMatch(id -> id.contains("dynamicOk")),
+                "dynamicOk placeholder present: " + listTestIds);
         assertFalse(listTitles.stream().anyMatch(t -> t.contains("dyn-a")),
                 "dynamic children appear only during execution: " + listTitles);
-        // parameterized method is exactly one node
-        long sumNodes = listTitles.stream().filter(t -> t.contains("sumTest")).count();
-        assertEquals(1, sumNodes, "sumTest is a single tree node: " + listTitles);
+        long sumNodes = listTestIds.stream().filter(id -> id.contains("sumTest")).count();
+        assertEquals(1, sumNodes, "sumTest is a single tree node: " + listTestIds);
 
         assertEquals(List.of("@smoke"), tagsFor(listOnProject, "BrowserNameTest"));
         assertEquals(List.of("@smoke"), tagsFor(listOnProject, "ExampleDomainTest"));
