@@ -1,0 +1,29 @@
+plugins {
+    id "java-gradle-plugin"
+    id "maven-publish"
+}
+
+group = "io.github.pavellavrinovich"
+version = "0.2.0"
+description = "Launches Playwright UI Mode against a Gradle source set"
+
+java {
+    withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 17
+    options.encoding = "UTF-8"
+}
+
+gradlePlugin {
+    plugins {
+        playwrightUi {
+            id = "io.github.pavellavrinovich.playwright-ui"
+            implementationClass = "dev.playwrightui.gradle.PlaywrightUiPlugin"
+            displayName = "Playwright UI for Java"
+            description = "Runs the local Playwright UI test explorer using a Gradle source set"
+        }
+    }
+}
+

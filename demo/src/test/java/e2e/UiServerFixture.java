@@ -76,24 +76,42 @@ final class UiServerFixture implements AutoCloseable {
      *                      as {@code onError} report events
      */
     static UiServerFixture start(boolean noAutoCompile) throws Exception {
+        return start(noAutoCompile, "demo", "on");
+    }
+
+    static UiServerFixture start(boolean noAutoCompile, String testPackage, String traceMode)
+            throws Exception {
+        return start(noAutoCompile, testPackage, traceMode, Map.of());
+    }
+
+    static UiServerFixture start(boolean noAutoCompile, String testPackage, String traceMode,
+                                 Map<String, String> environment) throws Exception {
+        return start(noAutoCompile, testPackage, traceMode, environment, List.of());
+    }
+
+    static UiServerFixture start(boolean noAutoCompile, String testPackage, String traceMode,
+                                 Map<String, String> environment, List<String> extraArgs) throws Exception {
         Path projectRoot = Paths.get("").toAbsolutePath().normalize();
-        Path demoClasses = projectRoot.resolve("target/test-classes/demo");
-        if (!java.nio.file.Files.isDirectory(demoClasses))
+        Path testClasses = projectRoot.resolve("target/test-classes")
+                .resolve(testPackage.replace('.', '/'));
+        if (!java.nio.file.Files.isDirectory(testClasses))
             throw new IllegalStateException(
-                    "demo tests are not compiled: " + demoClasses + " (run mvn test-compile first)");
+                    "tests are not compiled: " + testClasses + " (run mvn test-compile first)");
 
         int port = freePort();
         List<String> cmd = new ArrayList<>(List.of(
                 javaBin(), "-cp", testClasspath(),
                 "dev.playwrightui.Main",
-                "--package", "demo",
+                "--package", testPackage,
                 "--no-open",
                 "--port", String.valueOf(port)));
         if (noAutoCompile) cmd.add("--no-auto-compile");
+        cmd.addAll(extraArgs);
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.directory(projectRoot.toFile());
-        pb.environment().put("PWUI_TRACE_MODE", "on");
+        pb.environment().put("PWUI_TRACE_MODE", traceMode);
+        pb.environment().putAll(environment);
         pb.redirectErrorStream(true);
         Process process = pb.start();
         List<String> log = new CopyOnWriteArrayList<>();
@@ -113,7 +131,7 @@ final class UiServerFixture implements AutoCloseable {
             return fixture;
         } catch (Exception e) {
             process.destroyForcibly();
-            throw e;
+            throw new IllegalStateException("Main startup failed; log=" + log, e);
         }
     }
 
@@ -214,11 +232,19 @@ final class UiServerFixture implements AutoCloseable {
 
     /** True when the zip contains a {@code trace.trace} entry (Playwright trace). */
     static boolean zipHasTraceEntry(byte[] zipBytes) throws IOException {
+        return zipEntry(zipBytes, "trace.trace") != null;
+    }
+
+    static byte[] zipEntry(byte[] zipBytes, String entryName) throws IOException {
         Path tmp = java.nio.file.Files.createTempFile("pwui-e2e", ".zip");
         try {
             java.nio.file.Files.write(tmp, zipBytes);
             try (ZipFile zip = new ZipFile(tmp.toFile())) {
-                return zip.getEntry("trace.trace") != null;
+                var entry = zip.getEntry(entryName);
+                if (entry == null) return null;
+                try (InputStream input = zip.getInputStream(entry)) {
+                    return input.readAllBytes();
+                }
             }
         } finally {
             java.nio.file.Files.deleteIfExists(tmp);
@@ -394,6 +420,16 @@ final class UiServerFixture implements AutoCloseable {
                 out.add(e);
         }
         return out;
+    }
+
+    static List<JsonObject> testCases(JsonObject onProject) {
+        List<JsonObject> tests = new ArrayList<>();
+        JsonArray suites = onProject.getAsJsonObject("params")
+                .getAsJsonObject("project").getAsJsonArray("suites");
+        for (JsonElement suite : suites)
+            for (JsonElement entry : suite.getAsJsonObject().getAsJsonArray("entries"))
+                tests.add(entry.getAsJsonObject());
+        return tests;
     }
 
     /** Titles of all test entries in an {@code onProject} report event. */

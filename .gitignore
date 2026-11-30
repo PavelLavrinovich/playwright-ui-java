@@ -1,4 +1,6 @@
 target/
+.gradle/
+build/
 .playwright-ui/
 
 *.log

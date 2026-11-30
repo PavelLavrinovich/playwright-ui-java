@@ -47,7 +47,7 @@ import static org.junit.platform.engine.discovery.DiscoverySelectors.selectUniqu
  * Test output (System.out/err) is captured and forwarded as onStdIO events.
  */
 public class RunnerMain {
-    private static final String TEST_DIR = "src/test/java";
+    private static SourceRoots sourceRoots;
 
     private static PrintStream realOut;
     private static final Launcher launcher = LauncherFactory.create();
@@ -62,12 +62,24 @@ public class RunnerMain {
         realOut = new PrintStream(new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8);
         hijackStdio();
 
+        Path projectRoot = Paths.get("").toAbsolutePath().normalize();
+        SourceRoots.Builder roots = new SourceRoots.Builder(projectRoot);
+        List<String> action = new ArrayList<>();
+        for (int i = 0; i < args.length; i++) {
+            switch (args[i]) {
+                case "--test-source-root" -> roots.addTest(args[++i]);
+                case "--main-source-root" -> roots.addMain(args[++i]);
+                case "--allow-external-source-roots" -> roots.allowExternal();
+                default -> action.add(args[i]);
+            }
+        }
+        sourceRoots = roots.build();
         String status;
-        if ("--list".equals(args[0])) {
-            emitListReport(args[1]);
+        if ("--list".equals(action.get(0))) {
+            emitListReport(action.get(1));
             status = "passed";
-        } else if ("--run".equals(args[0])) {
-            status = run(Files.readAllLines(Path.of(args[1])), args[2]);
+        } else if ("--run".equals(action.get(0))) {
+            status = run(Files.readAllLines(Path.of(action.get(1))), action.get(2));
         } else {
             throw new IllegalArgumentException("usage: --list <package> | --run <idsFile>");
         }
@@ -80,11 +92,11 @@ public class RunnerMain {
 
     // ---------------- list ----------------
 
-    private static void emitListReport(String packageName) {
-        emitListReport(packageName, null);
+    private static ReportModel emitListReport(String packageName) {
+        return emitListReport(packageName, null);
     }
 
-    private static void emitListReport(String packageName, java.util.Set<String> selectedIds) {
+    private static ReportModel emitListReport(String packageName, java.util.Set<String> selectedIds) {
         JsonObject config = new JsonObject();
         config.addProperty("configFile", "");
         config.addProperty("rootDir", Paths.get("").toAbsolutePath().toString());
@@ -108,35 +120,9 @@ public class RunnerMain {
         for (TestIdentifier root : plan.getRoots())
             collect(plan, root, fileSuites, sourceLinesCache);
 
-        JsonObject project = new JsonObject();
-        project.addProperty("name", "junit");
-        for (String k : new String[]{"grep", "grepInvert", "testIgnore", "testMatch", "dependencies"})
-            project.add(k, new JsonArray());
-        project.add("metadata", new JsonObject());
-        project.addProperty("snapshotDir", "snapshots");
-        project.addProperty("outputDir", "target");
-        project.addProperty("testDir", TEST_DIR);
-        project.addProperty("repeatEach", 1);
-        project.addProperty("retries", 0);
-        project.addProperty("timeout", 30000);
-        project.add("use", new JsonObject());
-        JsonArray suites = new JsonArray();
-        for (JsonObject suite : fileSuites.values()) {
-            JsonArray entries = new JsonArray();
-            for (var entry : suite.getAsJsonArray("entries")) {
-                JsonObject test = entry.getAsJsonObject();
-                if (selectedIds == null || selectedIds.contains(test.get("testId").getAsString()))
-                    entries.add(test);
-            }
-            if (entries.size() > 0) {
-                suite.add("entries", entries);
-                suites.add(suite);
-            }
-        }
-        project.add("suites", suites);
-        JsonObject projectParams = new JsonObject();
-        projectParams.add("project", project);
-        emit("onProject", projectParams);
+        ReportModel model = new ReportModel(fileSuites, sourceLinesCache);
+        model.filter(selectedIds);
+        emitProject(model);
 
         emit("onBegin", null);
         JsonObject endResult = new JsonObject();
@@ -146,6 +132,97 @@ public class RunnerMain {
         JsonObject onEnd = new JsonObject();
         onEnd.add("result", endResult);
         emit("onEnd", onEnd);
+        return model;
+    }
+
+    private static final class ReportModel {
+        final Map<String, JsonObject> fileSuites;
+        final Map<String, String[]> sourceLinesCache;
+        final java.util.Set<String> testIds = new java.util.HashSet<>();
+
+        ReportModel(Map<String, JsonObject> fileSuites, Map<String, String[]> sourceLinesCache) {
+            this.fileSuites = fileSuites;
+            this.sourceLinesCache = sourceLinesCache;
+            for (JsonObject suite : fileSuites.values())
+                for (var entry : suite.getAsJsonArray("entries"))
+                    testIds.add(entry.getAsJsonObject().get("testId").getAsString());
+        }
+
+        void filter(java.util.Set<String> selectedIds) {
+            if (selectedIds == null) return;
+            for (JsonObject suite : fileSuites.values()) {
+                JsonArray entries = new JsonArray();
+                for (var entry : suite.getAsJsonArray("entries")) {
+                    String id = entry.getAsJsonObject().get("testId").getAsString();
+                    if (isSelected(id, selectedIds)) entries.add(entry);
+                }
+                suite.add("entries", entries);
+            }
+            testIds.retainAll(selectedIds);
+            for (String selected : selectedIds) {
+                int invocation = selected.indexOf("/[test-template-invocation:");
+                int dynamic = selected.indexOf("/[dynamic-");
+                int cut = invocation >= 0 ? invocation : dynamic;
+                if (cut >= 0) testIds.add(selected.substring(0, cut));
+            }
+        }
+
+        private static boolean isSelected(String id, java.util.Set<String> selectedIds) {
+            if (selectedIds.contains(id)) return true;
+            for (String selected : selectedIds)
+                if (selected.startsWith(id + "/")) return true;
+            return false;
+        }
+
+        boolean addRuntimeTest(TestIdentifier id) {
+            if (testIds.contains(id.getUniqueId())) return false;
+            addTestNode(id, fileSuites, sourceLinesCache);
+            testIds.add(id.getUniqueId());
+            List<String> placeholders = new ArrayList<>();
+            for (String existing : testIds)
+                if (isTemplateUniqueId(existing) && id.getUniqueId().startsWith(existing + "/"))
+                    placeholders.add(existing);
+            for (String placeholder : placeholders) remove(placeholder);
+            return true;
+        }
+
+        private void remove(String id) {
+            testIds.remove(id);
+            for (JsonObject suite : fileSuites.values()) {
+                JsonArray entries = suite.getAsJsonArray("entries");
+                JsonArray retained = new JsonArray();
+                for (var entry : entries)
+                    if (!id.equals(entry.getAsJsonObject().get("testId").getAsString()))
+                        retained.add(entry);
+                suite.add("entries", retained);
+            }
+        }
+    }
+
+    private static boolean isTemplateUniqueId(String id) {
+        return id.contains("[test-template:") || id.contains("[test-factory:");
+    }
+
+    private static void emitProject(ReportModel model) {
+        JsonObject project = new JsonObject();
+        project.addProperty("name", "junit");
+        for (String k : new String[]{"grep", "grepInvert", "testIgnore", "testMatch", "dependencies"})
+            project.add(k, new JsonArray());
+        project.add("metadata", new JsonObject());
+        project.addProperty("snapshotDir", "snapshots");
+        project.addProperty("outputDir", "target");
+        project.addProperty("testDir", sourceRoots.testDir());
+        project.addProperty("repeatEach", 1);
+        project.addProperty("retries", 0);
+        project.addProperty("timeout", 30000);
+        project.add("use", new JsonObject());
+        JsonArray suites = new JsonArray();
+        for (JsonObject suite : model.fileSuites.values())
+            if (suite.getAsJsonArray("entries").size() > 0) suites.add(suite);
+        project.add("suites", suites);
+        JsonObject projectParams = new JsonObject();
+        projectParams.add("project", project);
+        emit("onProject", projectParams);
     }
 
     private static void collect(TestPlan plan, TestIdentifier id, Map<String, JsonObject> fileSuites,
@@ -155,8 +232,6 @@ public class RunnerMain {
             return;
         }
         if (isTemplateContainer(id)) {
-            // @ParameterizedTest / @RepeatedTest: expose the method as ONE node;
-            // invocations only exist at execute time and are not walked here
             addTestNode(id, fileSuites, sourceLinesCache);
             return;
         }
@@ -165,20 +240,19 @@ public class RunnerMain {
     }
 
     /**
-     * A test-template container (@ParameterizedTest, @RepeatedTest): not a test
-     * by itself, identified by the {@code [test-template:} uniqueId segment
-     * with a MethodSource. Checked by uniqueId string so junit-jupiter-params
-     * may legally be absent from the classpath.
+     * A deferred method container (@ParameterizedTest, @RepeatedTest,
+     * @TestFactory): children appear only during execution. Checked by uniqueId
+     * string so junit-jupiter-params may legally be absent from the classpath.
      */
     static boolean isTemplateContainer(TestIdentifier id) {
         return !id.isTest()
-                && id.getUniqueId().contains("[test-template:")
+                && (id.getUniqueId().contains("[test-template:")
+                    || id.getUniqueId().contains("[test-factory:"))
                 && id.getSource().orElse(null) instanceof MethodSource;
     }
 
-    /** Trims invocation suffix: {@code .../[test-template:x]/[test-template-invocation:#2]} → template id. */
     static String normalizeUniqueId(String id) {
-        return TraceStore.normalize(id);
+        return id;
     }
 
     private static void addTestNode(TestIdentifier id, Map<String, JsonObject> fileSuites,
@@ -194,9 +268,18 @@ public class RunnerMain {
         loc.addProperty("column", 1);
         test.add("location", loc);
         test.addProperty("retries", 0);
-        test.addProperty("repeatEachIndex", 0);
-        test.add("tags", new JsonArray());
+        test.addProperty("repeatEachIndex", repeatEachIndex(id.getUniqueId()));
+        JsonArray tags = new JsonArray();
+        id.getTags().stream().map(tag -> "@" + tag.getName()).sorted().forEach(tags::add);
+        test.add("tags", tags);
         suite.getAsJsonArray("entries").add(test);
+    }
+
+    private static int repeatEachIndex(String uniqueId) {
+        // teleReceiver merges equal titles with the same index; keep equal dynamic names distinct.
+        if (!uniqueId.contains("/[test-template-invocation:")
+                && !uniqueId.contains("/[dynamic-")) return 0;
+        return (uniqueId.hashCode() & 0x3fffffff) + 1;
     }
 
     // ---------------- source line resolution (TASK2) ----------------
@@ -308,8 +391,7 @@ public class RunnerMain {
         else if (source instanceof ClassSource cs)
             className = cs.getClassName();
         if (className == null) return "unknown";
-        return Paths.get("src", "test", "java",
-                className.replace('.', File.separatorChar) + ".java").toString();
+        return sourceRoots.testSource(className.replace('.', File.separatorChar) + ".java");
     }
 
     /** Forward-slash relative path for tree titles. */
@@ -320,8 +402,7 @@ public class RunnerMain {
     // ---------------- run ----------------
 
     private static String run(List<String> uniqueIds, String testsPackage) {
-        // the UI counts the run total from these
-        emitListReport(testsPackage, new java.util.HashSet<>(uniqueIds));
+        ReportModel model = emitListReport(testsPackage, new java.util.HashSet<>(uniqueIds));
 
         List<DiscoverySelector> selectors = uniqueIds.stream()
                 .map(id -> (DiscoverySelector) selectUniqueId(id))
@@ -330,17 +411,17 @@ public class RunnerMain {
                 .selectors(selectors).build();
 
         boolean[] failed = {false};
-        Map<String, String> resultIds = new HashMap<>(); // normalized id → result id
-        Map<String, String> lastInvocationIds = new HashMap<>();
-        java.util.Set<String> ended = new java.util.HashSet<>(); // ids with an emitted onTestEnd
+        Map<String, String> resultIds = new HashMap<>();
+        Map<String, Long> startTimes = new HashMap<>();
+        java.util.Set<String> ended = new java.util.HashSet<>();
         launcher.execute(request, new TestExecutionListener() {
-            @Override public void executionStarted(TestIdentifier id) {
-                if (!id.isTest()) return;
-                // invocations map onto their template method — one begin per method
-                String nid = normalizeUniqueId(id.getUniqueId());
-                if (resultIds.containsKey(nid)) return;
+            private void begin(TestIdentifier id) {
+                if (!id.isTest() || resultIds.containsKey(id.getUniqueId())) return;
+                if (model.addRuntimeTest(id)) emitProject(model);
+                String uid = id.getUniqueId();
                 String resultId = "run-" + System.nanoTime();
-                resultIds.put(nid, resultId);
+                resultIds.put(uid, resultId);
+                startTimes.put(uid, System.nanoTime());
                 JsonObject start = new JsonObject();
                 start.addProperty("id", resultId);
                 start.addProperty("retry", 0);
@@ -348,73 +429,64 @@ public class RunnerMain {
                 start.addProperty("parallelIndex", 0);
                 start.addProperty("startTime", System.currentTimeMillis());
                 JsonObject params = new JsonObject();
-                params.addProperty("testId", nid);
+                params.addProperty("testId", uid);
                 params.add("result", start);
                 emit("onTestBegin", params);
             }
 
-            @Override public void executionFinished(TestIdentifier id, TestExecutionResult result) {
-                if (!id.isTest()) return;
+            private void finish(TestIdentifier id, String status, Throwable throwable) {
                 String uid = id.getUniqueId();
-                String nid = normalizeUniqueId(uid);
-                String resultId = resultIds.get(nid);
-                if (resultId == null) return;
-                String status = switch (result.getStatus()) {
-                    case SUCCESSFUL -> "passed";
-                    case FAILED -> "failed";
-                    case ABORTED -> "skipped";
-                };
-                if (result.getStatus() == TestExecutionResult.Status.FAILED) failed[0] = true;
-
-                // For @ParameterizedTest invocations only failures are emitted;
-                // all-passed methods are backfilled as passed after execute()
-                boolean isInvocation = !nid.equals(uid);
-                if (isInvocation) {
-                    lastInvocationIds.put(nid, uid);
-                    if (result.getStatus() != TestExecutionResult.Status.FAILED) return;
-                }
-
+                String resultId = resultIds.get(uid);
+                if (resultId == null || !ended.add(uid)) return;
                 JsonObject testEnd = new JsonObject();
-                testEnd.addProperty("testId", nid);
+                testEnd.addProperty("testId", uid);
                 testEnd.addProperty("expectedStatus", "passed");
                 testEnd.addProperty("timeout", 30000);
                 testEnd.add("annotations", new JsonArray());
                 JsonObject resultEnd = new JsonObject();
                 resultEnd.addProperty("id", resultId);
-                resultEnd.addProperty("duration", 0);
+                Long started = startTimes.get(uid);
+                resultEnd.addProperty("duration", started == null ? 0
+                        : (System.nanoTime() - started) / 1_000_000);
                 resultEnd.addProperty("status", status);
                 JsonArray errors = new JsonArray();
-                result.getThrowable().ifPresent(t -> errors.add(errorJson(t, id, testsPackage)));
+                if (throwable != null) errors.add(errorJson(throwable, id, testsPackage));
                 resultEnd.add("errors", errors);
                 JsonObject params = new JsonObject();
                 params.add("test", testEnd);
-                params.addProperty("testId", nid);
+                params.addProperty("testId", uid);
                 params.add("result", resultEnd);
+                resultEnd.add("attachments", attachArtifacts(uid, resultId));
                 emit("onTestEnd", params);
-                ended.add(nid);
-                attachTrace(nid, resultId, uid);
             }
-        });
 
-        // methods (templates) whose invocations all passed never got an onTestEnd
-        resultIds.forEach((nid, resultId) -> {
-            if (ended.contains(nid)) return;
-            JsonObject testEnd = new JsonObject();
-            testEnd.addProperty("testId", nid);
-            testEnd.addProperty("expectedStatus", "passed");
-            testEnd.addProperty("timeout", 30000);
-            testEnd.add("annotations", new JsonArray());
-            JsonObject resultEnd = new JsonObject();
-            resultEnd.addProperty("id", resultId);
-            resultEnd.addProperty("duration", 0);
-            resultEnd.addProperty("status", "passed");
-            resultEnd.add("errors", new JsonArray());
-            JsonObject params = new JsonObject();
-            params.add("test", testEnd);
-            params.addProperty("testId", nid);
-            params.add("result", resultEnd);
-            emit("onTestEnd", params);
-            attachTrace(nid, resultId, lastInvocationIds.getOrDefault(nid, nid));
+            @Override public void executionStarted(TestIdentifier id) {
+                if (id.isTest() && id.getUniqueId().contains("/[dynamic-test:"))
+                    PlaywrightUiExtension.beforeDynamicTest(id.getUniqueId());
+                begin(id);
+            }
+
+            @Override public void executionSkipped(TestIdentifier id, String reason) {
+                if (!id.isTest()) return;
+                begin(id);
+                finish(id, "skipped", null);
+            }
+
+            @Override public void executionFinished(TestIdentifier id, TestExecutionResult result) {
+                if (result.getStatus() == TestExecutionResult.Status.FAILED) failed[0] = true;
+                if (!id.isTest()) return;
+                if (id.getUniqueId().contains("/[dynamic-test:"))
+                    PlaywrightUiExtension.afterDynamicTest(id.getUniqueId(),
+                            result.getStatus() != TestExecutionResult.Status.SUCCESSFUL,
+                            result.getStatus() == TestExecutionResult.Status.FAILED);
+                begin(id);
+                String status = switch (result.getStatus()) {
+                    case SUCCESSFUL -> "passed";
+                    case FAILED -> "failed";
+                    case ABORTED -> "skipped";
+                };
+                finish(id, status, result.getThrowable().orElse(null));
+            }
         });
         return failed[0] ? "failed" : "passed";
     }
@@ -434,8 +506,8 @@ public class RunnerMain {
                     || frame.getFileName() == null || frame.getLineNumber() < 1) continue;
             String packageName = frame.getClassName().contains(".")
                     ? frame.getClassName().substring(0, frame.getClassName().lastIndexOf('.')) : "";
-            file = Paths.get("src", "test", "java",
-                    packageName.replace('.', File.separatorChar) + File.separator + frame.getFileName()).toString();
+            file = sourceRoots.testSource(packageName.replace('.', File.separatorChar)
+                    + File.separator + frame.getFileName());
             line = frame.getLineNumber();
             break;
         }
@@ -447,21 +519,32 @@ public class RunnerMain {
         return error;
     }
 
-    private static void attachTrace(String testId, String resultId, String traceId) {
-        Path trace = TraceStore.findTrace(traceId);
-        if (trace == null) trace = TraceStore.findTrace(testId);
-        if (trace == null) return;
-        JsonObject attach = new JsonObject();
-        attach.addProperty("name", "trace");
-        attach.addProperty("contentType", "application/zip");
-        attach.addProperty("path", trace.toString());
+    private static JsonArray attachArtifacts(String testId, String resultId) {
         JsonArray attachments = new JsonArray();
-        attachments.add(attach);
-        JsonObject attachParams = new JsonObject();
-        attachParams.addProperty("testId", testId);
-        attachParams.addProperty("resultId", resultId);
-        attachParams.add("attachments", attachments);
-        emit("onAttach", attachParams);
+        Path trace = TraceStore.findTrace(testId);
+        if (trace != null) addAttachment(attachments, "trace", "application/zip", trace);
+        Path video = TraceStore.videoPath(testId);
+        if (Files.isRegularFile(video))
+            addAttachment(attachments, "video", "video/webm", video.toAbsolutePath());
+        Path screenshot = TraceStore.screenshotPath(testId);
+        if (Files.isRegularFile(screenshot))
+            addAttachment(attachments, "screenshot", "image/png", screenshot.toAbsolutePath());
+        if (!attachments.isEmpty()) {
+            JsonObject attachParams = new JsonObject();
+            attachParams.addProperty("testId", testId);
+            attachParams.addProperty("resultId", resultId);
+            attachParams.add("attachments", attachments);
+            emit("onAttach", attachParams);
+        }
+        return attachments;
+    }
+
+    private static void addAttachment(JsonArray attachments, String name, String contentType, Path path) {
+        JsonObject attachment = new JsonObject();
+        attachment.addProperty("name", name);
+        attachment.addProperty("contentType", contentType);
+        attachment.addProperty("path", path.toString());
+        attachments.add(attachment);
     }
 
     // ---------------- plumbing ----------------

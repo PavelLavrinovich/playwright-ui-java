@@ -64,7 +64,9 @@ public class UiServer {
     private final String testsPackage;
     private final String openCmd;
     private final boolean autoCompile;
+    private final SourceRoots sourceRoots;
     private final List<Connection> clients = new CopyOnWriteArrayList<>();
+    private final Map<String, JsonObject> runtimeTests = new java.util.concurrent.ConcurrentHashMap<>();
     private volatile Process runningChild;
     private volatile boolean openCmdWarned;
     /**
@@ -91,11 +93,18 @@ public class UiServer {
 
     public UiServer(Path projectRoot, Path viewerDir, String testsPackage, String openCmd,
                     boolean autoCompile) {
+        this(projectRoot, viewerDir, testsPackage, openCmd, autoCompile,
+                SourceRoots.defaults(projectRoot));
+    }
+
+    UiServer(Path projectRoot, Path viewerDir, String testsPackage, String openCmd,
+             boolean autoCompile, SourceRoots sourceRoots) {
         this.projectRoot = projectRoot.toAbsolutePath().normalize();
         this.viewerDir = viewerDir;
         this.testsPackage = testsPackage;
         this.openCmd = openCmd == null ? "" : openCmd;
         this.autoCompile = autoCompile;
+        this.sourceRoots = sourceRoots;
     }
 
     public int start(int port) throws IOException {
@@ -210,7 +219,7 @@ public class UiServer {
     private static final String UI_TRACE_ERRORS =
             "V(n.path,t.startTime.getTime()).then(e=>c({model:e,isLive:!1}));return";
     private static final String UI_TRACE_ERRORS_FIXED =
-            "V(n.path,t.startTime.getTime()).then(e=>(e.errorDescriptors.push(...t.errors.flatMap(t=>t.message?[{message:t.message,stack:t.location?[t.location]:void 0}]:[])),c({model:e,isLive:!1}))).catch(()=>{let e=new a(``,[]);e.errorDescriptors.push(...t.errors.flatMap(e=>e.message?[{message:e.message,stack:e.location?[e.location]:void 0}]:[])),c({model:e,isLive:!1})});return";
+            "V(n.path,t.startTime.getTime()).then(e=>(e.visibleAttachments.push(...t.attachments.filter(e=>e.name!==`trace`)),e.errorDescriptors.push(...t.errors.flatMap(t=>t.message?[{message:t.message,stack:t.location?[t.location]:void 0}]:[])),c({model:e,isLive:!1}))).catch(()=>{let e=new a(``,[]);e.visibleAttachments.push(...t.attachments.filter(e=>e.name!==`trace`)),e.errorDescriptors.push(...t.errors.flatMap(e=>e.message?[{message:e.message,stack:e.location?[e.location]:void 0}]:[])),c({model:e,isLive:!1})});return";
     private static final String UI_FALLBACK_ERRORS = "[{message:e.message}]";
     private static final String UI_FALLBACK_ERRORS_FIXED =
             "[{message:e.message,stack:e.location?[e.location]:void 0}]";
@@ -225,7 +234,7 @@ public class UiServer {
     private static final String UI_NO_TRACE_MODEL =
             "if(!f){c(void 0);return}";
     private static final String UI_NO_TRACE_MODEL_FIXED =
-            "{n=new a(``,[]);n.errorDescriptors.push(...t.errors.flatMap(x=>x.message?[{message:x.message,"
+            "{n=new a(``,[]);n.visibleAttachments.push(...t.attachments.filter(e=>e.name!==`trace`)),n.errorDescriptors.push(...t.errors.flatMap(x=>x.message?[{message:x.message,"
                     + "stack:x.location?[x.location]:void 0}]:[])),c({model:n,isLive:!1});return}";
     private volatile boolean uiErrorsPatchWarned;
 
@@ -265,7 +274,7 @@ public class UiServer {
         // uiMode asks for source by project-relative location.file after a load error
         if (file != null && !file.isAbsolute())
             file = projectRoot.resolve(file).normalize();
-        if (file == null || !file.startsWith(projectRoot) || !Files.isRegularFile(file)) {
+        if (file == null || !sourceRoots.canRead(file) || !Files.isRegularFile(file)) {
             exchange.sendResponseHeaders(404, -1);
             return;
         }
@@ -356,11 +365,16 @@ public class UiServer {
                 .compile("^(?:src/|resources/src@)([0-9a-f]{40})(?:\\.java|\\.txt)$").matcher(entry);
         if (!m.matches()) return null;
         String hash = m.group(1);
-        try {
-            return findJavaByPathHash(projectRoot, hash);
-        } catch (IOException e) {
-            return null;
+        for (Path root : sourceRoots.allRoots()) {
+            if (!Files.isDirectory(root)) continue;
+            try {
+                byte[] source = findJavaByPathHash(root, hash);
+                if (source != null) return source;
+            } catch (IOException e) {
+                return null;
+            }
         }
+        return null;
     }
 
     private static final java.util.Set<String> SKIP_DIRS = java.util.Set.of(
@@ -450,8 +464,8 @@ public class UiServer {
         int column = location.has("column") ? location.get("column").getAsInt() : 1;
 
         Path target = Path.of(file).normalize();
-        if (!target.startsWith(projectRoot)) {
-            System.err.println("pwui open: file outside project root, ignored: " + file);
+        if (!sourceRoots.canRead(target)) {
+            System.err.println("pwui open: file outside configured source roots, ignored: " + file);
             return;
         }
         if (openCmd.isEmpty()) {
@@ -523,6 +537,7 @@ public class UiServer {
             }
             JsonArray report = new JsonArray();
             String status = runChild(List.of("--list", testsPackage), report, null);
+            mergeRuntimeTests(report);
             purgeOrphanTraces(report, status);
             JsonObject result = new JsonObject();
             result.add("report", report);
@@ -533,9 +548,72 @@ public class UiServer {
         }
     }
 
+    private void cacheRuntimeTests(JsonObject onProject) {
+        if (!"onProject".equals(onProject.get("method").getAsString())) return;
+        JsonArray suites = onProject.getAsJsonObject("params")
+                .getAsJsonObject("project").getAsJsonArray("suites");
+        for (JsonElement suite : suites)
+            for (JsonElement entry : suite.getAsJsonObject().getAsJsonArray("entries")) {
+                JsonObject test = entry.getAsJsonObject();
+                String id = test.get("testId").getAsString();
+                if (isRuntimeTest(id)) runtimeTests.put(id, test.deepCopy());
+            }
+    }
+
+    private void mergeRuntimeTests(JsonArray report) {
+        for (JsonElement event : report) {
+            JsonObject onProject = event.getAsJsonObject();
+            if (!"onProject".equals(onProject.get("method").getAsString())) continue;
+            JsonArray suites = onProject.getAsJsonObject("params")
+                    .getAsJsonObject("project").getAsJsonArray("suites");
+            Set<String> placeholders = new HashSet<>();
+            for (JsonElement suite : suites)
+                for (JsonElement entry : suite.getAsJsonObject().getAsJsonArray("entries")) {
+                    String id = entry.getAsJsonObject().get("testId").getAsString();
+                    if (isDeferredMethod(id)) placeholders.add(id);
+                }
+            runtimeTests.keySet().removeIf(id -> !placeholders.contains(runtimeParentId(id)));
+            for (JsonElement suiteElement : suites) {
+                JsonObject suite = suiteElement.getAsJsonObject();
+                String file = suite.getAsJsonObject("location").get("file").getAsString();
+                JsonArray entries = suite.getAsJsonArray("entries");
+                JsonArray merged = new JsonArray();
+                for (JsonElement entry : entries) {
+                    JsonObject test = entry.getAsJsonObject();
+                    String id = test.get("testId").getAsString();
+                    boolean expanded = isDeferredMethod(id) && runtimeTests.keySet().stream()
+                            .anyMatch(runtimeId -> runtimeId.startsWith(id + "/"));
+                    if (!expanded) merged.add(test);
+                }
+                for (JsonObject test : runtimeTests.values()) {
+                    String id = test.get("testId").getAsString();
+                    if (placeholders.contains(runtimeParentId(id))
+                            && file.equals(test.getAsJsonObject("location").get("file").getAsString()))
+                        merged.add(test.deepCopy());
+                }
+                suite.add("entries", merged);
+            }
+        }
+    }
+
+    private static boolean isRuntimeTest(String id) {
+        return id.contains("/[test-template-invocation:") || id.contains("/[dynamic-");
+    }
+
+    private static boolean isDeferredMethod(String id) {
+        return !isRuntimeTest(id) && (id.contains("/[test-template:") || id.contains("/[test-factory:"));
+    }
+
+    private static String runtimeParentId(String id) {
+        int invocation = id.indexOf("/[test-template-invocation:");
+        int dynamic = id.indexOf("/[dynamic-");
+        int cut = invocation >= 0 ? invocation : dynamic;
+        return cut >= 0 ? id.substring(0, cut) : id;
+    }
+
     /**
-     * Deletes traces whose uniqueId is no longer in the discovery — traces of
-     * renamed/deleted tests. Runs only on a successful list (a crashed child
+     * Deletes latest artifacts whose uniqueId is no longer in the discovery —
+     * files of renamed/deleted tests. Runs only on a successful list (a crashed child
      * would yield an empty discovery and wrongly purge everything).
      */
     private void purgeOrphanTraces(JsonArray report, String status) {
@@ -551,6 +629,15 @@ public class UiServer {
                     alive.add(entry.getAsJsonObject().get("testId").getAsString());
         }
         TraceStore.purgeOrphans(projectRoot.resolve(TraceStore.tracesDir()), alive);
+        TraceStore.purgeOrphans(projectRoot.resolve(TraceStore.screenshotsDir()), alive, ".png");
+        TraceStore.purgeOrphans(projectRoot.resolve(TraceStore.videosDir()), alive, ".webm");
+        TraceStore.purgeVideoRecordingOrphans(projectRoot.resolve(TraceStore.videosDir()), alive);
+    }
+
+    private void deleteLatestArtifacts(String testId) {
+        TraceStore.deleteTrace(projectRoot.resolve(TraceStore.tracesDir()), testId);
+        TraceStore.deleteScreenshot(projectRoot.resolve(TraceStore.screenshotsDir()), testId);
+        TraceStore.deleteVideo(projectRoot.resolve(TraceStore.videosDir()), testId);
     }
 
     private void runTests(Connection conn, int id, List<String> testIds) {
@@ -567,11 +654,23 @@ public class UiServer {
             Path idsFile = Files.createTempFile("pwui-ids", ".txt");
             Files.write(idsFile, testIds);
             try {
-                // a run starts without stale traces: under retain-on-failure a
-                // now-passing test must not keep the zip of an earlier run
-                Path traces = projectRoot.resolve(TraceStore.tracesDir());
-                for (String testId : testIds) TraceStore.deleteTrace(traces, testId);
-                String status = runChild(List.of("--run", idsFile.toString(), testsPackage), null, conn);
+                // a run starts without stale latest artifacts: a now-passing test
+                // must not inherit files from an earlier failure
+                for (String testId : testIds) {
+                    deleteLatestArtifacts(testId);
+                    if (isDeferredMethod(testId)) {
+                        runtimeTests.keySet().removeIf(runtimeId -> {
+                            if (!runtimeId.startsWith(testId + "/")) return false;
+                            deleteLatestArtifacts(runtimeId);
+                            return true;
+                        });
+                    }
+                }
+                JsonArray report = new JsonArray();
+                String status = runChild(List.of("--run", idsFile.toString(), testsPackage), report, conn);
+                RunHistory.saveQuietly(projectRoot, testIds, status, report);
+                // An empty change list reloads the model without triggering a watch run.
+                broadcastTestFilesChanged(List.of());
                 JsonObject result = new JsonObject();
                 result.addProperty("status", status);
                 reply(conn, id, result);
@@ -762,8 +861,8 @@ public class UiServer {
     }
 
     /**
-     * Spawns the child JVM. If collect != null, report events are collected (list mode);
-     * if streamTo != null, events are streamed to the WS client (run mode).
+     * Spawns the child JVM. If collect != null, report events are collected;
+     * if streamTo != null, events are also streamed to the WS client (run mode).
      * Returns the status from the child's __done line — or {@code "interrupted"}
      * when the child was stopped via stopTests (then every test that got
      * onTestBegin but no onTestEnd is finalized here, in the reading thread,
@@ -774,6 +873,7 @@ public class UiServer {
         List<String> cmd = new ArrayList<>(List.of(
                 javaBin, "-cp", System.getProperty("java.class.path"),
                 "dev.playwrightui.RunnerMain"));
+        cmd.addAll(sourceRoots.runnerArgs());
         cmd.addAll(args);
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
@@ -782,6 +882,8 @@ public class UiServer {
         // trace policy for the extension (default retain-on-failure lives there)
         String traceMode = System.getenv("PWUI_TRACE_MODE");
         if (traceMode != null) pb.environment().put("PWUI_TRACE_MODE", traceMode);
+        String videoMode = System.getenv("PWUI_VIDEO_MODE");
+        if (videoMode != null) pb.environment().put("PWUI_VIDEO_MODE", videoMode);
         // browser choice and headed mode for the extension (defaults live there)
         String browser = System.getenv("PWUI_BROWSER");
         if (browser != null) pb.environment().put("PWUI_BROWSER", browser);
@@ -833,7 +935,10 @@ public class UiServer {
                         else if ("onTestEnd".equals(method))
                             openTests.remove(testIdOf(ev));
                         if (collect != null) collect.add(ev);
-                        else if (streamTo != null) sendReportEvent(streamTo, ev);
+                        if (streamTo != null) {
+                            if ("onProject".equals(method)) cacheRuntimeTests(ev);
+                            sendReportEvent(streamTo, ev);
+                        }
                     }
                 }
             }
@@ -841,8 +946,11 @@ public class UiServer {
                 // EOF of the killed child: finalize the open tests before the
                 // runTests reply so no spinner survives the stop (done here, in
                 // the reading thread — the only writer of this run's events)
-                for (Map.Entry<String, String> open : openTests.entrySet())
-                    sendReportEvent(streamTo, interruptedEndEvent(open.getKey(), open.getValue()));
+                for (Map.Entry<String, String> open : openTests.entrySet()) {
+                    JsonObject interrupted = interruptedEndEvent(open.getKey(), open.getValue());
+                    if (collect != null) collect.add(interrupted);
+                    sendReportEvent(streamTo, interrupted);
+                }
                 openTests.clear();
             }
             child.waitFor();
@@ -927,14 +1035,9 @@ public class UiServer {
 
     /** Existing source roots of the project for PLAYWRIGHT_JAVA_SRC, or null if none. */
     private String javaSourceRoots() {
-        List<Path> roots = new ArrayList<>();
-        for (String rel : List.of("src/test/java", "src/main/java")) {
-            Path dir = projectRoot.resolve(rel);
-            if (Files.isDirectory(dir)) roots.add(dir);
-        }
-        if (roots.isEmpty()) return null;
-        return String.join(java.io.File.pathSeparator,
-                roots.stream().map(Path::toString).toList());
+        List<String> roots = sourceRoots.allRoots().stream()
+                .filter(Files::isDirectory).map(Path::toString).toList();
+        return roots.isEmpty() ? null : String.join(java.io.File.pathSeparator, roots);
     }
 
     private void sendReportEvent(Connection conn, JsonObject jsonEvent) {
@@ -957,32 +1060,71 @@ public class UiServer {
     // ---------------- watch mode ----------------
 
     private void startWatcher() {
-        Path testSrc = projectRoot.resolve("src/test/java");
-        if (!Files.isDirectory(testSrc)) return;
         Thread t = new Thread(() -> {
             try (WatchService watcher = FileSystems.getDefault().newWatchService()) {
-                registerDirectories(testSrc, watcher);
+                registerWatchRoots(watcher);
                 while (true) {
                     WatchKey key = watcher.take();
                     Path dir = (Path) key.watchable();
                     List<String> changed = new ArrayList<>();
                     for (var event : key.pollEvents()) {
-                        if (event.kind() == StandardWatchEventKinds.OVERFLOW) continue;
+                        if (event.kind() == StandardWatchEventKinds.OVERFLOW) {
+                            registerWatchRoots(watcher);
+                            continue;
+                        }
                         Path changedFile = dir.resolve((Path) event.context());
                         if (event.kind() == StandardWatchEventKinds.ENTRY_CREATE
-                                && Files.isDirectory(changedFile))
-                            registerDirectories(changedFile, watcher);
+                                && Files.isDirectory(changedFile) && isWatchPath(changedFile)) {
+                            try {
+                                registerDirectories(changedFile, watcher);
+                            } catch (IOException e) {
+                                System.err.println("pwui watch: cannot register " + changedFile + ": " + e);
+                            }
+                        }
                         if (changedFile.toString().endsWith(".java"))
-                            changed.add(projectRoot.relativize(changedFile).toString());
+                            changed.add(sourceRoots.location(changedFile));
                     }
-                    key.reset();
-                    if (!changed.isEmpty())
+                    if (!key.reset()) registerWatchRoots(watcher);
+                    if (!changed.isEmpty()) {
+                        runtimeTests.clear();
                         broadcastTestFilesChanged(changed);
+                    }
                 }
-            } catch (Exception ignored) {}
-        });
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (Exception e) {
+                System.err.println("pwui watch: watcher stopped: " + e);
+            }
+        }, "pwui-watch");
         t.setDaemon(true);
         t.start();
+    }
+
+    private void registerWatchRoots(WatchService watcher) {
+        for (Path root : sourceRoots.allRoots()) {
+            try {
+                Path existing = root;
+                while (existing != null && !Files.isDirectory(existing)) existing = existing.getParent();
+                if (existing == null) {
+                    System.err.println("pwui watch: no existing parent for " + root);
+                    continue;
+                }
+                if (existing.equals(root)) {
+                    registerDirectories(root, watcher);
+                } else {
+                    existing.register(watcher, StandardWatchEventKinds.ENTRY_MODIFY,
+                            StandardWatchEventKinds.ENTRY_CREATE, StandardWatchEventKinds.ENTRY_DELETE);
+                }
+            } catch (IOException e) {
+                System.err.println("pwui watch: cannot watch " + root + ": " + e);
+            }
+        }
+    }
+
+    private boolean isWatchPath(Path path) {
+        for (Path root : sourceRoots.allRoots())
+            if (path.startsWith(root) || root.startsWith(path)) return true;
+        return false;
     }
 
     private static void registerDirectories(Path root, WatchService watcher) throws IOException {
@@ -990,8 +1132,10 @@ public class UiServer {
             paths.filter(Files::isDirectory).forEach(dir -> {
                 try {
                     dir.register(watcher, StandardWatchEventKinds.ENTRY_MODIFY,
-                            StandardWatchEventKinds.ENTRY_CREATE);
-                } catch (IOException ignored) {}
+                            StandardWatchEventKinds.ENTRY_CREATE, StandardWatchEventKinds.ENTRY_DELETE);
+                } catch (IOException e) {
+                    System.err.println("pwui watch: cannot register " + dir + ": " + e);
+                }
             });
         }
     }

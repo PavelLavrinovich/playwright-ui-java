@@ -297,8 +297,8 @@ class UiProtocolContractTest {
     /** Recompiles demo test classes after a deliberate compile failure wiped them. */
     private static void restoreTestClasses() throws Exception {
         String mvn = java.io.File.separatorChar == '\\' ? "mvn.cmd" : "mvn";
-        ProcessBuilder pb = new ProcessBuilder(mvn, "-o", "-q", "test-compile");
-        pb.directory(ui.projectRoot.toFile());
+        ProcessBuilder pb = new ProcessBuilder(mvn, "-o", "-q", "-pl", "demo", "-am", "test-compile");
+        pb.directory(ui.projectRoot.getParent().toFile());
         pb.redirectErrorStream(true);
         Process p = pb.start();
         p.getInputStream().readAllBytes();

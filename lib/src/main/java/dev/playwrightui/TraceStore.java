@@ -21,6 +21,14 @@ public final class TraceStore {
         return Paths.get(".playwright-ui", "traces");
     }
 
+    public static Path screenshotsDir() {
+        return Paths.get(".playwright-ui", "screenshots");
+    }
+
+    public static Path videosDir() {
+        return Paths.get(".playwright-ui", "videos");
+    }
+
     /** Deterministic trace path for a test's JUnit UniqueId. */
     public static Path tracePath(String uniqueId) {
         return traceFile(tracesDir(), uniqueId);
@@ -33,8 +41,29 @@ public final class TraceStore {
      */
     public static Path traceFile(Path tracesDirectory, String uniqueId) {
         String safe = Base64.getUrlEncoder().withoutPadding()
-                .encodeToString(normalize(uniqueId).getBytes(StandardCharsets.UTF_8));
+                .encodeToString(uniqueId.getBytes(StandardCharsets.UTF_8));
         return tracesDirectory.resolve(safe + ".zip");
+    }
+
+    public static Path screenshotPath(String uniqueId) {
+        return artifactFile(screenshotsDir(), uniqueId, ".png");
+    }
+
+    public static Path videoPath(String uniqueId) {
+        return artifactFile(videosDir(), uniqueId, ".webm");
+    }
+
+    static Path videoRecordingDir(String uniqueId) {
+        return videosDir().resolve("raw").resolve(encodedId(uniqueId));
+    }
+
+    private static Path artifactFile(Path directory, String uniqueId, String extension) {
+        return directory.resolve(encodedId(uniqueId) + extension);
+    }
+
+    private static String encodedId(String uniqueId) {
+        return Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(uniqueId.getBytes(StandardCharsets.UTF_8));
     }
 
     /** Existing trace for the test, or null. */
@@ -43,20 +72,34 @@ public final class TraceStore {
         return Files.isRegularFile(p) ? p.toAbsolutePath() : null;
     }
 
-    /**
-     * Trims a test-template invocation suffix so all invocations of one
-     * {@code @ParameterizedTest}/{@code @RepeatedTest} method share a single trace file:
-     * {@code .../[test-template:x]/[test-template-invocation:#2]} → template id.
-     * Plain test ids pass through unchanged.
-     */
+    /** Full JUnit uniqueId is the trace identity, including invocation/dynamic segments. */
     public static String normalize(String uniqueId) {
-        int i = uniqueId.indexOf("/[test-template-invocation:");
-        return i >= 0 ? uniqueId.substring(0, i) : uniqueId;
+        return uniqueId;
     }
 
     /** Deletes the test's trace file if present; failures are logged, never thrown. */
     public static void deleteTrace(Path tracesDirectory, String uniqueId) {
         deleteQuietly(traceFile(tracesDirectory, uniqueId));
+    }
+
+    static void deleteScreenshot(Path screenshotsDirectory, String uniqueId) {
+        deleteQuietly(artifactFile(screenshotsDirectory, uniqueId, ".png"));
+    }
+
+    static void deleteVideo(Path videosDirectory, String uniqueId) {
+        deleteQuietly(artifactFile(videosDirectory, uniqueId, ".webm"));
+        deleteVideoRecording(videosDirectory, uniqueId);
+    }
+
+    static void deleteVideoRecording(Path videosDirectory, String uniqueId) {
+        Path raw = videosDirectory.resolve("raw").resolve(encodedId(uniqueId));
+        if (!Files.isDirectory(raw)) return;
+        try (Stream<Path> paths = Files.walk(raw)) {
+            for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList())
+                Files.deleteIfExists(path);
+        } catch (IOException e) {
+            System.err.println("pwui: cannot delete " + raw + ": " + e);
+        }
     }
 
     /**
@@ -66,21 +109,43 @@ public final class TraceStore {
      * left alone; deletion errors are logged, never thrown.
      */
     public static void purgeOrphans(Path tracesDirectory, Set<String> aliveIds) {
-        if (!Files.isDirectory(tracesDirectory)) return;
-        try (Stream<Path> files = Files.list(tracesDirectory)) {
+        purgeOrphans(tracesDirectory, aliveIds, ".zip");
+    }
+
+    static void purgeOrphans(Path directory, Set<String> aliveIds, String extension) {
+        if (!Files.isDirectory(directory)) return;
+        try (Stream<Path> files = Files.list(directory)) {
             files.filter(Files::isRegularFile).forEach(f -> {
-                String id = traceIdOf(f.getFileName().toString());
+                String id = artifactIdOf(f.getFileName().toString(), extension);
                 if (id != null && !aliveIds.contains(id)) deleteQuietly(f);
             });
         } catch (IOException e) {
-            System.err.println("pwui: traces purge failed: " + e);
+            System.err.println("pwui: artifact purge failed: " + e);
+        }
+    }
+
+    static void purgeVideoRecordingOrphans(Path videosDirectory, Set<String> aliveIds) {
+        Path raw = videosDirectory.resolve("raw");
+        if (!Files.isDirectory(raw)) return;
+        try (Stream<Path> files = Files.list(raw)) {
+            files.filter(Files::isDirectory).forEach(directory -> {
+                String id = artifactIdOf(directory.getFileName().toString(), "");
+                if (id != null && !aliveIds.contains(id))
+                    deleteVideoRecording(videosDirectory, id);
+            });
+        } catch (IOException e) {
+            System.err.println("pwui: video purge failed: " + e);
         }
     }
 
     /** File name → uniqueId, or null when the file is not a trace of ours. */
     static String traceIdOf(String fileName) {
-        if (!fileName.endsWith(".zip")) return null;
-        String base = fileName.substring(0, fileName.length() - ".zip".length());
+        return artifactIdOf(fileName, ".zip");
+    }
+
+    private static String artifactIdOf(String fileName, String extension) {
+        if (!fileName.endsWith(extension)) return null;
+        String base = fileName.substring(0, fileName.length() - extension.length());
         if (base.isEmpty() || !base.matches("[A-Za-z0-9_-]+")) return null;
         byte[] decoded;
         try {

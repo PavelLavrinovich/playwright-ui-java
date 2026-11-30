@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Trace naming and hygiene (TASK6): template-invocation ids collapse to one
+ * Trace naming and hygiene: every full invocation/dynamic uniqueId has its own
  * file, orphan traces of renamed/deleted tests are purged, foreign files in
  * .playwright-ui/traces are never touched.
  */
@@ -34,19 +34,23 @@ class TraceStoreTest {
                 .encodeToString(uniqueId.getBytes(StandardCharsets.UTF_8)) + ".zip";
     }
 
-    // ---------------- normalize / naming ----------------
+    // ---------------- naming ----------------
 
     @Test
-    void invocationIdCollapsesToTemplateIdSoOneTracePerMethod() {
-        assertEquals(TEMPLATE_ID, TraceStore.normalize(INVOCATION_ID));
+    void invocationIdKeepsItsOwnTraceName() {
+        assertEquals(INVOCATION_ID, TraceStore.normalize(INVOCATION_ID));
         assertEquals(PLAIN_ID, TraceStore.normalize(PLAIN_ID));
-        assertEquals(nameOf(TEMPLATE_ID), TraceStore.tracePath(INVOCATION_ID).getFileName().toString());
+        assertEquals(nameOf(INVOCATION_ID), TraceStore.tracePath(INVOCATION_ID).getFileName().toString());
+        assertFalse(TraceStore.tracePath(INVOCATION_ID).equals(TraceStore.tracePath(TEMPLATE_ID)));
     }
 
     @Test
     void traceNameRoundTripsToUniqueId() {
         assertEquals(PLAIN_ID, TraceStore.traceIdOf(nameOf(PLAIN_ID)));
         assertEquals(TEMPLATE_ID, TraceStore.traceIdOf(nameOf(TEMPLATE_ID)));
+        assertEquals(INVOCATION_ID, TraceStore.traceIdOf(nameOf(INVOCATION_ID)));
+        String dynamicId = "[engine:junit-jupiter]/[class:demo.P]/[test-factory:d()]/[dynamic-test:#1]";
+        assertEquals(dynamicId, TraceStore.traceIdOf(nameOf(dynamicId)));
     }
 
     @Test
@@ -99,10 +103,68 @@ class TraceStoreTest {
     }
 
     @Test
-    void deleteTraceUsesNormalizedName(@TempDir Path dir) throws IOException {
-        Path file = dir.resolve(nameOf(TEMPLATE_ID));
-        Files.writeString(file, "zip");
+    void deleteTraceDoesNotDeleteTemplateOrSiblingInvocation(@TempDir Path dir) throws IOException {
+        Path template = dir.resolve(nameOf(TEMPLATE_ID));
+        Path invocation = dir.resolve(nameOf(INVOCATION_ID));
+        Files.writeString(template, "template");
+        Files.writeString(invocation, "invocation");
         TraceStore.deleteTrace(dir, INVOCATION_ID);
-        assertFalse(Files.exists(file), "invocation id must resolve to the method's file");
+        assertTrue(Files.exists(template));
+        assertFalse(Files.exists(invocation));
+    }
+
+    @Test
+    void orphanPurgeCoversScreenshotsVideosAndRawRecordings(@TempDir Path dir) throws IOException {
+        Path screenshots = dir.resolve("screenshots");
+        Path videos = dir.resolve("videos");
+        String alive = INVOCATION_ID;
+        String removed = PLAIN_ID;
+        Files.createDirectories(screenshots);
+        Files.createDirectories(videos.resolve("raw"));
+        Files.writeString(screenshots.resolve(artifactName(alive, ".png")), "alive");
+        Files.writeString(screenshots.resolve(artifactName(removed, ".png")), "removed");
+        Files.writeString(screenshots.resolve("notes.png"), "foreign");
+        Files.writeString(videos.resolve(artifactName(alive, ".webm")), "alive");
+        Files.writeString(videos.resolve(artifactName(removed, ".webm")), "removed");
+        Path rawAlive = videos.resolve("raw").resolve(artifactName(alive, ""));
+        Path rawRemoved = videos.resolve("raw").resolve(artifactName(removed, ""));
+        Files.createDirectories(rawAlive);
+        Files.createDirectories(rawRemoved);
+        Files.writeString(rawRemoved.resolve("recording.webm"), "removed");
+
+        TraceStore.purgeOrphans(screenshots, Set.of(alive), ".png");
+        TraceStore.purgeOrphans(videos, Set.of(alive), ".webm");
+        TraceStore.purgeVideoRecordingOrphans(videos, Set.of(alive));
+
+        assertTrue(Files.exists(screenshots.resolve(artifactName(alive, ".png"))));
+        assertFalse(Files.exists(screenshots.resolve(artifactName(removed, ".png"))));
+        assertTrue(Files.exists(screenshots.resolve("notes.png")));
+        assertTrue(Files.exists(videos.resolve(artifactName(alive, ".webm"))));
+        assertFalse(Files.exists(videos.resolve(artifactName(removed, ".webm"))));
+        assertTrue(Files.exists(rawAlive));
+        assertFalse(Files.exists(rawRemoved));
+    }
+
+    @Test
+    void deleteVideoRemovesFinalFileAndOnlyItsRawDirectory(@TempDir Path dir) throws IOException {
+        Path video = dir.resolve(artifactName(INVOCATION_ID, ".webm"));
+        Path raw = dir.resolve("raw").resolve(artifactName(INVOCATION_ID, ""));
+        Path sibling = dir.resolve("raw").resolve(artifactName(PLAIN_ID, ""));
+        Files.createDirectories(raw);
+        Files.createDirectories(sibling);
+        Files.writeString(video, "video");
+        Files.writeString(raw.resolve("recording.webm"), "raw");
+        Files.writeString(sibling.resolve("recording.webm"), "sibling");
+
+        TraceStore.deleteVideo(dir, INVOCATION_ID);
+
+        assertFalse(Files.exists(video));
+        assertFalse(Files.exists(raw));
+        assertTrue(Files.exists(sibling.resolve("recording.webm")));
+    }
+
+    private static String artifactName(String uniqueId, String extension) {
+        return Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(uniqueId.getBytes(StandardCharsets.UTF_8)) + extension;
     }
 }

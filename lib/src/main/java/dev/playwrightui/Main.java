@@ -10,6 +10,8 @@ import java.nio.file.Paths;
  * <pre>{@code
  * java -cp <project test classpath> dev.playwrightui.Main --package <tests.package>
  *      [--port N] [--no-open] [--open-cmd <template>] [--no-auto-compile]
+ *      [--test-source-root <path>]... [--main-source-root <path>]...
+ *      [--allow-external-source-roots]
  * }</pre>
  *
  * Run it from the project root. Requires the project test classpath (so the
@@ -27,6 +29,8 @@ public class Main {
         boolean open = true;
         String openCmd = "";
         boolean autoCompile = true;
+        Path projectRoot = Paths.get("").toAbsolutePath().normalize();
+        SourceRoots.Builder sourceRoots = new SourceRoots.Builder(projectRoot);
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--package" -> testsPackage = args[++i];
@@ -34,17 +38,20 @@ public class Main {
                 case "--open-cmd" -> openCmd = args[++i];
                 case "--no-open" -> open = false;
                 case "--no-auto-compile" -> autoCompile = false;
+                case "--test-source-root" -> sourceRoots.addTest(args[++i]);
+                case "--main-source-root" -> sourceRoots.addMain(args[++i]);
+                case "--allow-external-source-roots" -> sourceRoots.allowExternal();
                 default -> throw new IllegalArgumentException("Unknown arg: " + args[i]);
             }
         }
         if (testsPackage == null)
             throw new IllegalArgumentException("Missing required --package <tests.package>");
 
-        Path projectRoot = Paths.get("").toAbsolutePath();
         Path workDir = projectRoot.resolve(".playwright-ui");
         Path viewerDir = ViewerAssets.extract(workDir);
 
-        UiServer server = new UiServer(projectRoot, viewerDir, testsPackage, openCmd, autoCompile);
+        UiServer server = new UiServer(projectRoot, viewerDir, testsPackage, openCmd, autoCompile,
+                sourceRoots.build());
         int actualPort = server.start(port);
         String url = "http://127.0.0.1:" + actualPort + "/";
         System.out.println("Playwright UI for Java");

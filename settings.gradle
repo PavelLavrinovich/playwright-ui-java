@@ -1,0 +1,6 @@
+pluginManagement {
+    includeBuild("playwright-ui-gradle-plugin")
+}
+
+rootProject.name = "playwright-ui-java"
+include("gradle-fixture")

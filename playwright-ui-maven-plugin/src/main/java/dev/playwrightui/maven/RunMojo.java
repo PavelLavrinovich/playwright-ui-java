@@ -39,6 +39,9 @@ public final class RunMojo extends AbstractMojo {
     @Parameter(property = "playwright-ui.noAutoCompile", defaultValue = "false")
     private boolean noAutoCompile;
 
+    @Parameter(property = "playwright-ui.allowExternalSourceRoots", defaultValue = "false")
+    private boolean allowExternalSourceRoots;
+
     @Override
     public void execute() throws MojoExecutionException {
         String selectedPackage = testsPackage == null ? "" : testsPackage.trim();
@@ -61,6 +64,8 @@ public final class RunMojo extends AbstractMojo {
             command.add(openCmd);
         }
         if (noAutoCompile) command.add("--no-auto-compile");
+        appendSourceRoots(command, project);
+        if (allowExternalSourceRoots) command.add("--allow-external-source-roots");
 
         ProcessBuilder processBuilder = new ProcessBuilder(command)
                 .directory(project.getBasedir())
@@ -78,6 +83,17 @@ public final class RunMojo extends AbstractMojo {
             Thread.currentThread().interrupt();
             if (process != null) process.destroyForcibly();
             throw new MojoExecutionException("Playwright UI was interrupted", e);
+        }
+    }
+
+    static void appendSourceRoots(List<String> command, MavenProject project) {
+        for (String root : project.getTestCompileSourceRoots()) {
+            command.add("--test-source-root");
+            command.add(root);
+        }
+        for (String root : project.getCompileSourceRoots()) {
+            command.add("--main-source-root");
+            command.add(root);
         }
     }
 

@@ -7,7 +7,7 @@
   <parent>
     <groupId>io.github.pavellavrinovich</groupId>
     <artifactId>playwright-ui-java-parent</artifactId>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
   </parent>
 
   <artifactId>playwright-ui-java-demo</artifactId>
@@ -22,7 +22,7 @@
     <dependency>
       <groupId>io.github.pavellavrinovich</groupId>
       <artifactId>playwright-ui-lib</artifactId>
-      <version>0.1.0</version>
+      <version>0.2.0</version>
     </dependency>
     <dependency>
       <groupId>com.microsoft.playwright</groupId>
@@ -37,9 +37,24 @@
   <build>
     <plugins>
       <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>build-helper-maven-plugin</artifactId>
+        <version>3.6.0</version>
+        <executions>
+          <execution>
+            <id>add-extra-test-source</id>
+            <phase>generate-test-sources</phase>
+            <goals><goal>add-test-source</goal></goals>
+            <configuration>
+              <sources><source>src/test/extra java</source></sources>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
         <groupId>io.github.pavellavrinovich</groupId>
         <artifactId>playwright-ui-maven-plugin</artifactId>
-        <version>0.1.0</version>
+        <version>0.2.0</version>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
@@ -50,8 +65,8 @@
           child JVM by the e2e suite); running them here would fail without
           PWUI_TRACE=on and would double-launch browsers.
 
-          E2E spawns Main + a child runner + real browsers and takes tens of
-          seconds: keep a single fork and no parallel execution so ports and
+          E2E spawns Main + a child runner + real browsers and takes minutes:
+          keep a single fork and no parallel execution so ports and
           browsers do not collide (TASK9).
         -->
         <configuration>
@@ -60,7 +75,7 @@
           </includes>
           <forkCount>1</forkCount>
           <parallel>none</parallel>
-          <forkedProcessTimeoutInSeconds>180</forkedProcessTimeoutInSeconds>
+          <forkedProcessTimeoutInSeconds>600</forkedProcessTimeoutInSeconds>
         </configuration>
       </plugin>
     </plugins>
