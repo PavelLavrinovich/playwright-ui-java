@@ -27,7 +27,7 @@ jobs:
         run: mvn -B -ntp -DskipTests install
 
       - name: Install Chromium
-        run: mvn -B -ntp -f demo/pom.xml org.codehaus.mojo:exec-maven-plugin:3.5.0:java -Dexec.mainClass=com.microsoft.playwright.CLI -Dexec.args="install chromium"
+        run: mvn -B -ntp -f demo/pom.xml org.codehaus.mojo:exec-maven-plugin:3.5.0:java "-Dexec.mainClass=com.microsoft.playwright.CLI" "-Dexec.args=install chromium"
 
       - name: Run tests
         run: mvn -B -ntp clean test
