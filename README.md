@@ -101,7 +101,9 @@ the project that the source/Open routes may access.
 
 Requirements: JDK 17+, JUnit 5, and a Playwright browser. The separate
 `io.github.pavellavrinovich.playwright-ui` plugin uses the selected source set's
-runtime classpath; the runtime library itself has no Gradle dependency.
+runtime classpath; the runtime library itself has no Gradle dependency. A
+published version resolves through the standard Gradle Plugin Portal without
+additional `pluginManagement` repositories.
 
 A typical `build.gradle` is:
 
@@ -496,6 +498,33 @@ Build the separate Gradle plugin and its marker publication locally:
 ```bash
 ./gradlew -p playwright-ui-gradle-plugin publishToMavenLocal
 ```
+
+The Gradle plugin's public distribution channel is the
+[Gradle Plugin Portal](https://plugins.gradle.org/plugin/io.github.pavellavrinovich.playwright-ui),
+not Maven Central. Create a Portal account and an API key, then provide them via
+`GRADLE_PUBLISH_KEY` and `GRADLE_PUBLISH_SECRET` environment variables or the
+corresponding `gradle.publish.key` and `gradle.publish.secret` Gradle properties
+in the user home. Never commit these credentials.
+
+Validate the Portal publication without uploading artifacts:
+
+```bash
+./gradlew -p playwright-ui-gradle-plugin publishPlugins --validate-only
+```
+
+This validation also requires valid Portal credentials. After the local build,
+`validatePlugins`, Maven/Gradle fixtures, and the no-upload validation pass,
+publish manually with:
+
+```bash
+./gradlew -p playwright-ui-gradle-plugin publishPlugins
+```
+
+Ordinary builds never run `publishPlugins`. Portal approval may take time. Wait
+until the plugin page shows the release version, then include both the Maven
+Central and Plugin Portal links in the same GitHub Release. The post-release
+GitHub workflow must check both availability and the published plugin version
+before creating the release.
 
 Publishing the Maven artifacts requires a Central user token in `~/.m2/settings.xml` under the
 `central` server ID and a public GPG key uploaded to a keyserver. Upload a

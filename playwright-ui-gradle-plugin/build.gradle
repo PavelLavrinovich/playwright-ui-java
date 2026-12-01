@@ -1,6 +1,7 @@
 plugins {
     id "java-gradle-plugin"
     id "maven-publish"
+    id "com.gradle.plugin-publish" version "2.2.1"
 }
 
 group = "io.github.pavellavrinovich"
@@ -17,12 +18,21 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 gradlePlugin {
+    website = "https://github.com/PavelLavrinovich/playwright-ui-java"
+    vcsUrl = "https://github.com/PavelLavrinovich/playwright-ui-java.git"
     plugins {
         playwrightUi {
             id = "io.github.pavellavrinovich.playwright-ui"
             implementationClass = "dev.playwrightui.gradle.PlaywrightUiPlugin"
             displayName = "Playwright UI for Java"
             description = "Runs the local Playwright UI test explorer using a Gradle source set"
+            tags.set(["playwright", "junit5", "testing", "ui-mode"])
+            compatibility(it) {
+                features {
+                    configurationCache = false
+                    isolatedProjects = false
+                }
+            }
         }
     }
 }
