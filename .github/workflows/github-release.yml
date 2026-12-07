@@ -1,0 +1,59 @@
+name: GitHub Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published version in X.Y.Z format
+        required: true
+        type: string
+      dry_run:
+        description: Check availability and print notes without changing GitHub Releases
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: github-release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify release and prepare notes
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: ./scripts/prepare-github-release.sh "$RELEASE_VERSION" "$RUNNER_TEMP/release-notes.md"
+
+      - name: Show dry-run result
+        if: inputs.dry_run
+        shell: bash
+        run: |
+          cat "$RUNNER_TEMP/release-notes.md"
+          echo "Dry run only: GitHub Release was not created or changed."
+
+      - name: Create or update GitHub Release
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: v${{ inputs.version }}
+          RELEASE_TITLE: Playwright UI for Java ${{ inputs.version }}
+        run: |
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$RELEASE_TITLE" --notes-file "$RUNNER_TEMP/release-notes.md"
+          else
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$RELEASE_TITLE" --notes-file "$RUNNER_TEMP/release-notes.md" --verify-tag
+          fi

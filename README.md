@@ -539,6 +539,27 @@ explicitly: `-Dgpg.executable="C:\Program Files\GnuPG\bin\gpg.exe"`. After
 successful validation, click **Publish** at
 https://central.sonatype.com/publishing/deployments.
 
+After both Maven Central and the Plugin Portal show the release version, run the
+**GitHub Release** workflow manually from **Actions → GitHub Release → Run
+workflow**. Enter `version` as `X.Y.Z` without the `v` prefix. Keep `dry_run`
+enabled for the first run: it checks the existing `vX.Y.Z` tag, both Maven
+artifacts, the Plugin Portal version, and the changelog section, then prints the
+release notes without changing GitHub Releases.
+
+The same check is available locally:
+
+```bash
+./scripts/prepare-github-release.sh 0.2.0 target/release-notes-0.2.0.md
+```
+
+After a successful dry-run, run the workflow again with `dry_run` disabled. It
+creates `Playwright UI for Java X.Y.Z` from the existing tag. If that release
+already exists, the workflow updates only its title and notes; existing assets
+are retained and no duplicate release is created. Missing artifacts, a different
+Plugin Portal version, or a missing changelog section stop the workflow before
+any release change. Artifact checks retry a bounded number of times to allow for
+repository synchronization.
+
 ## MVP limitations
 
 - The browser is selected only through `PWUI_BROWSER` for the entire session
