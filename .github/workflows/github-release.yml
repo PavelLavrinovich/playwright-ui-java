@@ -33,7 +33,7 @@ jobs:
         shell: bash
         env:
           RELEASE_VERSION: ${{ inputs.version }}
-        run: ./scripts/prepare-github-release.sh "$RELEASE_VERSION" "$RUNNER_TEMP/release-notes.md"
+        run: bash ./scripts/prepare-github-release.sh "$RELEASE_VERSION" "$RUNNER_TEMP/release-notes.md"
 
       - name: Show dry-run result
         if: inputs.dry_run
